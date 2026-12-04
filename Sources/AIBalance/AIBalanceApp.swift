@@ -4,6 +4,17 @@ import SwiftUI
 struct AIBalanceApp: App {
     @State private var manager = BalanceManager()
 
+    init() {
+        let args = CommandLine.arguments
+        if let idx = args.firstIndex(of: "--export-screenshots"), idx + 1 < args.count {
+            let outputDir = args[idx + 1]
+            MainActor.assumeIsolated {
+                ScreenshotExporter.exportAll(to: outputDir)
+            }
+            exit(0)
+        }
+    }
+
     var body: some Scene {
         MenuBarExtra {
             PopoverView(manager: manager)

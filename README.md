@@ -2,6 +2,29 @@
 
 一款极轻量的原生 **Swift + SwiftUI** macOS 顶部状态栏（Menu Bar）应用，零第三方依赖、编译产物仅约 **1.5 MB**，实时监控主流 AI 大模型 API 余额、订阅制配额（5 小时 / 每周窗口）以及今日 Token 消耗趋势。
 
+## 界面预览
+
+### 顶部状态栏双行显示（自动适配浅色 / 深色菜单栏）
+
+<p align="center">
+  <img src="docs/images/menubar-preview.png" alt="状态栏双行预览" width="520" />
+</p>
+
+### 详情面板（白天 / 夜间双皮肤自适应）
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/preview-light.png" alt="白天皮肤预览" width="380" /><br />
+      <sub>白天模式</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/preview-dark.png" alt="夜间皮肤预览" width="380" /><br />
+      <sub>夜间模式</sub>
+    </td>
+  </tr>
+</table>
+
 ## 核心特性
 
 - **七大主流 AI 平台支持**
