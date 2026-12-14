@@ -13,6 +13,13 @@ struct AIBalanceApp: App {
             }
             exit(0)
         }
+        if let idx = args.firstIndex(of: "--export-master-icon"), idx + 1 < args.count {
+            let pngPath = args[idx + 1]
+            MainActor.assumeIsolated {
+                ScreenshotExporter.exportMasterIcon(to: pngPath)
+            }
+            exit(0)
+        }
     }
 
     var body: some Scene {

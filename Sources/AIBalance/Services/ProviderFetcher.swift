@@ -43,8 +43,12 @@ final class ProviderFetcher: Sendable {
             return try await fetchDeepSeek(account: account, apiKey: secret)
         case .siliconflow:
             return try await fetchSiliconFlow(account: account, apiKey: secret)
+        case .moonshot:
+            return try await fetchMoonshot(account: account, apiKey: secret)
         case .openrouter:
             return try await fetchOpenRouter(account: account, apiKey: secret)
+        case .newapi:
+            return try await fetchNewAPI(account: account, rawToken: secret)
         case .antigravity:
             return try await fetchAntigravity(account: account, rawInput: secret)
         case .cursor:
@@ -152,6 +156,55 @@ final class ProviderFetcher: Sendable {
         )
     }
 
+    // MARK: - 2.5 Moonshot Kimi
+
+    private func fetchMoonshot(account: ProviderAccount, apiKey: String?) async throws -> BalanceSnapshot {
+        let key = try requireSecret(apiKey, message: "请先在设置中填写 Moonshot Kimi API Key")
+        let base = normalizeBaseURL(account.customBaseURL, fallback: "https://api.moonshot.cn")
+        guard let url = URL(string: "\(base)/v1/users/me/balance") else {
+            throw FetchError.invalidURL
+        }
+
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data = try await perform(request)
+
+        struct MoonshotResp: Decodable {
+            struct BalanceData: Decodable {
+                let available_balance: Double?
+                let voucher_balance: Double?
+                let cash_balance: Double?
+            }
+            let data: BalanceData?
+        }
+
+        let decoded = try JSONDecoder().decode(MoonshotResp.self, from: data)
+        guard let b = decoded.data, let total = b.available_balance else {
+            throw FetchError.invalidResponse("未返回 available_balance 字段")
+        }
+
+        let currency = account.effectiveCurrency
+        var parts: [String] = []
+        if let cash = b.cash_balance {
+            parts.append(String(format: "现金 %@%.2f", currency.symbol, cash))
+        }
+        if let voucher = b.voucher_balance, voucher > 0 {
+            parts.append(String(format: "代金券 %@%.2f", currency.symbol, voucher))
+        }
+
+        return BalanceSnapshot(
+            accountId: account.id,
+            fetchedAt: Date(),
+            balanceAmount: total,
+            currency: currency,
+            grantedBalance: b.voucher_balance,
+            toppedUpBalance: b.cash_balance,
+            subtitle: parts.isEmpty ? nil : parts.joined(separator: " · ")
+        )
+    }
+
     // MARK: - 3. OpenRouter
 
     private func fetchOpenRouter(account: ProviderAccount, apiKey: String?) async throws -> BalanceSnapshot {
@@ -217,6 +270,131 @@ final class ProviderFetcher: Sendable {
             totalUsedAmount: used,
             subtitle: String(format: "Key 已消耗 $%.2f", used)
         )
+    }
+
+    // MARK: - 3.2 OneAPI / NewAPI 自定义中转站（双通道自动回退）
+
+    private func fetchNewAPI(account: ProviderAccount, rawToken: String?) async throws -> BalanceSnapshot {
+        let token = try requireSecret(rawToken, message: "请填写中转站 API Key (sk-...) 或系统访问令牌")
+        let rawBase = (account.customBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawBase.isEmpty else {
+            throw FetchError.missingCredential("请在设置中填写中转站 Base URL（如 https://api.example.com）")
+        }
+        let base = normalizeBaseURL(rawBase, fallback: rawBase)
+        let currency = account.effectiveCurrency
+
+        // 通道 A：标准 OpenAI Billing 兼容接口（适用于绝大多数 OneAPI / NewAPI 的 sk-... 令牌）
+        if let subURL = URL(string: "\(base)/v1/dashboard/billing/subscription") {
+            var subReq = URLRequest(url: subURL)
+            subReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            subReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            if let subData = try? await perform(subReq),
+               let subObj = try? JSONSerialization.jsonObject(with: subData) as? [String: Any],
+               let limitVal = (subObj["hard_limit_usd"] as? Double) ?? (subObj["system_hard_limit_usd"] as? Double) {
+
+                var usedAmount = 0.0
+                let df = DateFormatter()
+                df.dateFormat = "yyyy-MM-dd"
+                let now = Date()
+                let startStr = df.string(from: Calendar.current.date(byAdding: .day, value: -99, to: now) ?? now)
+                let endStr = df.string(from: Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now)
+
+                if let usageURL = URL(string: "\(base)/v1/dashboard/billing/usage?start_date=\(startStr)&end_date=\(endStr)") {
+                    var usageReq = URLRequest(url: usageURL)
+                    usageReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    usageReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                    if let usageData = try? await perform(usageReq),
+                       let usageObj = try? JSONSerialization.jsonObject(with: usageData) as? [String: Any],
+                       let cents = usageObj["total_usage"] as? Double {
+                        usedAmount = max(0, cents / 100.0)
+                    }
+                }
+
+                // 部分中转站对“无限额度”令牌返回极大值（例如 >= 100,000,000）
+                if limitVal >= 100_000_000 {
+                    return BalanceSnapshot(
+                        accountId: account.id,
+                        fetchedAt: Date(),
+                        balanceAmount: nil,
+                        currency: currency,
+                        totalUsedAmount: usedAmount,
+                        planName: "无限额度",
+                        subtitle: String(format: "无限配额令牌 · 近 100 天已用 %@%.2f", currency.symbol, usedAmount)
+                    )
+                }
+
+                let remaining = max(0, limitVal - usedAmount)
+                return BalanceSnapshot(
+                    accountId: account.id,
+                    fetchedAt: Date(),
+                    balanceAmount: remaining,
+                    currency: currency,
+                    totalUsedAmount: usedAmount,
+                    toppedUpBalance: limitVal,
+                    subtitle: String(format: "总额度 %@%.2f · 已用 %@%.2f", currency.symbol, limitVal, currency.symbol, usedAmount)
+                )
+            }
+        }
+
+        // 通道 B：OneAPI / NewAPI 用户信息接口 /api/user/self（适用于系统个人中心 Access Token + User ID）
+        guard let selfURL = URL(string: "\(base)/api/user/self") else {
+            throw FetchError.invalidURL
+        }
+        var selfReq = URLRequest(url: selfURL)
+        selfReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        selfReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        let uid = account.extraUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uid.isEmpty {
+            selfReq.setValue(uid, forHTTPHeaderField: "New-Api-User")
+            selfReq.setValue(uid, forHTTPHeaderField: "voapi-user")
+        }
+
+        let selfData = try await perform(selfReq)
+        guard let root = try JSONSerialization.jsonObject(with: selfData) as? [String: Any] else {
+            throw FetchError.invalidResponse("中转站返回非 JSON 数据")
+        }
+
+        if let success = root["success"] as? Bool, !success {
+            let msg = (root["message"] as? String) ?? "认证失败，请检查令牌或填写 User ID"
+            throw FetchError.invalidResponse(msg)
+        }
+
+        guard let dataObj = root["data"] as? [String: Any] else {
+            throw FetchError.invalidResponse("未找到 data 字段，请确认 Base URL 与令牌类型")
+        }
+
+        // OneAPI / NewAPI 默认内部额度换算比例：500,000 quota = $1.00（或 ¥1.00）
+        let quotaRaw = (dataObj["quota"] as? Double) ?? (dataObj["quota"] as? Int).map(Double.init) ?? 0
+        let usedRaw = (dataObj["used_quota"] as? Double) ?? (dataObj["used_quota"] as? Int).map(Double.init) ?? 0
+        let unit: Double = 500_000.0
+        let remaining = max(0, quotaRaw / unit)
+        let used = max(0, usedRaw / unit)
+
+        return BalanceSnapshot(
+            accountId: account.id,
+            fetchedAt: Date(),
+            balanceAmount: remaining,
+            currency: currency,
+            totalUsedAmount: used,
+            toppedUpBalance: remaining + used,
+            subtitle: String(format: "剩余 %@%.2f · 累计已用 %@%.2f", currency.symbol, remaining, currency.symbol, used)
+        )
+    }
+
+    private func normalizeBaseURL(_ raw: String?, fallback: String) -> String {
+        var s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { s = fallback }
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+            s = "https://\(s)"
+        }
+        while s.hasSuffix("/") {
+            s.removeLast()
+        }
+        if s.lowercased().hasSuffix("/v1") {
+            s.removeLast(3)
+        }
+        return s
     }
 
     // MARK: - 3.5 Antigravity（通过官方 CLI statusline 桥接 JSON 或手动快照）

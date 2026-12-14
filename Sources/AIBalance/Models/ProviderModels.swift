@@ -4,7 +4,9 @@ import Foundation
 enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
     case deepseek
     case siliconflow
+    case moonshot
     case openrouter
+    case newapi
     case antigravity
     case cursor
     case claudePro
@@ -17,7 +19,9 @@ enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .deepseek: return "DeepSeek"
         case .siliconflow: return "硅基流动"
+        case .moonshot: return "Moonshot Kimi"
         case .openrouter: return "OpenRouter"
+        case .newapi: return "OneAPI / NewAPI"
         case .antigravity: return "Antigravity"
         case .cursor: return "Cursor"
         case .claudePro: return "Claude Pro"
@@ -28,7 +32,7 @@ enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
     /// 平台分类：API 按量余额 vs 订阅制额度
     var category: ProviderCategory {
         switch self {
-        case .deepseek, .siliconflow, .openrouter:
+        case .deepseek, .siliconflow, .moonshot, .openrouter, .newapi:
             return .apiBalance
         case .antigravity, .cursor, .claudePro, .chatgptPlus:
             return .subscription
@@ -40,7 +44,9 @@ enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .deepseek: return "sparkles"
         case .siliconflow: return "cpu"
+        case .moonshot: return "moon.stars.fill"
         case .openrouter: return "arrow.triangle.branch"
+        case .newapi: return "server.rack"
         case .antigravity: return "atom"
         case .cursor: return "cursorarrow.rays"
         case .claudePro: return "brain.head.profile"
@@ -53,7 +59,9 @@ enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .deepseek: return "#4D6BFE"
         case .siliconflow: return "#7C3AED"
+        case .moonshot: return "#06B6D4"
         case .openrouter: return "#10B981"
+        case .newapi: return "#F59E0B"
         case .antigravity: return "#4285F4"
         case .cursor: return "#0EA5E9"
         case .claudePro: return "#D97757"
@@ -64,18 +72,37 @@ enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
     /// 默认货币单位
     var defaultCurrency: CurrencyCode {
         switch self {
-        case .deepseek, .siliconflow: return .cny
-        case .openrouter, .antigravity, .cursor, .claudePro, .chatgptPlus: return .usd
+        case .deepseek, .siliconflow, .moonshot: return .cny
+        case .openrouter, .newapi, .antigravity, .cursor, .claudePro, .chatgptPlus: return .usd
+        }
+    }
+
+    /// 是否支持自定义 Base URL
+    var supportsCustomBaseURL: Bool {
+        switch self {
+        case .newapi, .moonshot: return true
+        default: return false
+        }
+    }
+
+    /// Base URL 默认占位提示
+    var baseURLPlaceholder: String {
+        switch self {
+        case .newapi: return "https://api.your-relay.com"
+        case .moonshot: return "https://api.moonshot.cn（国际版可填 https://api.moonshot.ai）"
+        default: return ""
         }
     }
 
     /// 凭证输入框提示文案
     var credentialLabel: String {
         switch self {
-        case .deepseek, .siliconflow, .openrouter:
+        case .deepseek, .siliconflow, .moonshot, .openrouter:
             return "API Key"
+        case .newapi:
+            return "API Key（sk-...）或系统访问令牌（Access Token）"
         case .antigravity:
-            return "状态 JSON 文件路径（留空使用默认桥接路径）或直接粘贴 JSON"
+            return "状态 JSON 文件路径（留空自动调用 agy CLI / 默认桥接路径）"
         case .cursor:
             return "Session Token（留空可自动读取本地 Cursor 登录态）"
         case .claudePro:
@@ -90,8 +117,10 @@ enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .deepseek: return "sk-xxxxxxxxxxxxxxxx"
         case .siliconflow: return "sk-xxxxxxxxxxxxxxxx"
+        case .moonshot: return "sk-xxxxxxxxxxxxxxxx"
         case .openrouter: return "sk-or-v1-xxxxxxxxxxxxxxxx"
-        case .antigravity: return "留空自动读取 ~/Library/Application Support/AIBalance/antigravity_status.json"
+        case .newapi: return "sk-xxxxxxxxxxxxxxxx"
+        case .antigravity: return "留空自动实时拉取配额，或输入如 85%"
         case .cursor: return "WorkosCursorSessionToken 或留空自动探测"
         case .claudePro: return "sk-ant-sid01-xxxxxxxxxxxxxxxx"
         case .chatgptPlus: return "eyJhbGciOiJSUzI1NiIs..."
@@ -102,19 +131,23 @@ enum ProviderType: String, Codable, CaseIterable, Identifiable, Sendable {
     var credentialHelpText: String {
         switch self {
         case .deepseek:
-            return "在 platform.deepseek.com 创建 API Key，将调用官方 /user/balance 接口。"
+            return "在 platform.deepseek.com 创建 API Key，调用官方 /user/balance 接口。"
         case .siliconflow:
-            return "在 cloud.siliconflow.cn 获取 API Key，将调用官方 /v1/user/info 接口。"
+            return "在 cloud.siliconflow.cn 获取 API Key，调用官方 /v1/user/info 接口。"
+        case .moonshot:
+            return "在 platform.moonshot.cn 创建 API Key，调用官方 /v1/users/me/balance 接口。"
         case .openrouter:
-            return "在 openrouter.ai/keys 创建 API Key，将调用官方 /api/v1/credits 接口。"
+            return "在 openrouter.ai/keys 创建 API Key，调用官方 /api/v1/credits 接口。"
+        case .newapi:
+            return "兼容绝大多数 OneAPI / NewAPI / VoAPI 中转站：支持直接填令牌 sk-...（自动查询 /v1/dashboard/billing），或填个人中心系统令牌 + User ID（自动查询 /api/user/self）。"
         case .antigravity:
-            return "通过 Antigravity CLI 官方 /statusline 桥接脚本自动同步实时配额（支持 5 小时窗口与周配额）。也可直接在此粘贴状态 JSON 或输入百分比（如 85%）。"
+            return "已安装 agy CLI 时留空即可通过 `agy usage --json` 实时同步配额并统计本地今日全量 Token；也可粘贴状态 JSON 或输入百分比。"
         case .cursor:
             return "推荐勾选「自动读取本地 Cursor」直接解析本机已登录的 Cursor 状态，或手动粘贴网页端 WorkosCursorSessionToken。"
         case .claudePro:
             return "登录 claude.ai 后，在浏览器开发者工具 Application -> Cookies 中复制 sessionKey 的值。"
         case .chatgptPlus:
-            return "登录 chatgpt.com 后访问 chatgpt.com/api/auth/session，复制其中的 accessToken 字段。"
+            return "登录 chatgpt.com 后访问 chatgpt.com/api/auth/session，复制其中的 accessToken（或粘贴整段 JSON）。"
         }
     }
 }
@@ -138,7 +171,32 @@ enum CurrencyCode: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// 单个平台账号配置（敏感凭证不落盘到此结构，仅保存在 Keychain）
+/// 界面皮肤外观模式
+enum AppearanceMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system = "跟随系统"
+    case light = "始终白天"
+    case dark = "始终夜间"
+
+    var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.stars.fill"
+        }
+    }
+
+    var next: AppearanceMode {
+        switch self {
+        case .system: return .light
+        case .light: return .dark
+        case .dark: return .system
+        }
+    }
+}
+
+/// 单个平台账号配置（敏感凭证不落盘到此结构，仅加密保存在 credentials.enc）
 struct ProviderAccount: Codable, Identifiable, Hashable, Sendable {
     var id: UUID = UUID()
     var provider: ProviderType
@@ -148,12 +206,56 @@ struct ProviderAccount: Codable, Identifiable, Hashable, Sendable {
     var lowBalanceThreshold: Double?
     /// 仅 Cursor 使用：是否自动读取本地 state.vscdb 登录态
     var useLocalCursorAuth: Bool = true
-    /// 仅 Cursor 使用：可选手动填写的 User ID（格式如 user_01XXX）
+    /// Cursor User ID（如 user_01XXX）或 NewAPI User ID（New-Api-User Header）
     var extraUserId: String = ""
+    /// 自定义 Base URL（用于 OneAPI / NewAPI 中转站或 Moonshot 国际版端点）
+    var customBaseURL: String?
+    /// 自定义展示币种（可选覆盖平台默认币种，例如部分国内中转站按 ¥ 计价）
+    var preferredCurrency: CurrencyCode?
+
+    init(
+        id: UUID = UUID(),
+        provider: ProviderType,
+        alias: String,
+        isEnabled: Bool = true,
+        lowBalanceThreshold: Double? = nil,
+        useLocalCursorAuth: Bool = true,
+        extraUserId: String = "",
+        customBaseURL: String? = nil,
+        preferredCurrency: CurrencyCode? = nil
+    ) {
+        self.id = id
+        self.provider = provider
+        self.alias = alias
+        self.isEnabled = isEnabled
+        self.lowBalanceThreshold = lowBalanceThreshold
+        self.useLocalCursorAuth = useLocalCursorAuth
+        self.extraUserId = extraUserId
+        self.customBaseURL = customBaseURL
+        self.preferredCurrency = preferredCurrency
+    }
+
+    /// 向后兼容旧版 accounts.json 解码
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        provider = try c.decode(ProviderType.self, forKey: .provider)
+        alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        lowBalanceThreshold = try c.decodeIfPresent(Double.self, forKey: .lowBalanceThreshold)
+        useLocalCursorAuth = try c.decodeIfPresent(Bool.self, forKey: .useLocalCursorAuth) ?? true
+        extraUserId = try c.decodeIfPresent(String.self, forKey: .extraUserId) ?? ""
+        customBaseURL = try c.decodeIfPresent(String.self, forKey: .customBaseURL)
+        preferredCurrency = try c.decodeIfPresent(CurrencyCode.self, forKey: .preferredCurrency)
+    }
 
     var displayTitle: String {
         let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? provider.displayName : trimmed
+    }
+
+    var effectiveCurrency: CurrencyCode {
+        preferredCurrency ?? provider.defaultCurrency
     }
 }
 
@@ -169,6 +271,14 @@ struct DailyTokenPoint: Codable, Identifiable, Sendable, Equatable {
     var id: UUID = UUID()
     var timestamp: Date
     var totalTokens: Int
+}
+
+/// 单日 Token 消耗汇总（用于近 7 日用量柱状图）
+struct DailyTokenBar: Codable, Identifiable, Sendable, Equatable {
+    var id: String { dayKey }
+    var dayKey: String
+    var date: Date
+    var tokens: Int
 }
 
 /// 今日全局用量统计（按日自动重置，持久化在本地）
@@ -336,7 +446,7 @@ struct BalanceHistoryPoint: Codable, Identifiable, Sendable {
     var id: UUID = UUID()
     var accountId: UUID
     var timestamp: Date
-    /// 统一记录的数值（金额平台为余额，配额平台为剩余次数）
+    /// 统一记录的数值（金额平台为余额，配额平台为剩余次数/百分比）
     var value: Double
     var currency: CurrencyCode?
 }
@@ -359,6 +469,22 @@ struct AppSettings: Codable, Sendable {
     var usdToCnyRate: Double = 7.25
     var enableLowBalanceNotifications: Bool = true
     var launchAtLogin: Bool = false
+    var appearanceMode: AppearanceMode = .system
+
+    init() {}
+
+    /// 向后兼容旧版 settings.json 解码
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        refreshIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalMinutes) ?? 15
+        displayMode = try c.decodeIfPresent(StatusBarDisplayMode.self, forKey: .displayMode) ?? .totalSummary
+        pinnedAccountId = try c.decodeIfPresent(UUID.self, forKey: .pinnedAccountId)
+        summaryCurrency = try c.decodeIfPresent(CurrencyCode.self, forKey: .summaryCurrency) ?? .cny
+        usdToCnyRate = try c.decodeIfPresent(Double.self, forKey: .usdToCnyRate) ?? 7.25
+        enableLowBalanceNotifications = try c.decodeIfPresent(Bool.self, forKey: .enableLowBalanceNotifications) ?? true
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
+    }
 }
 
 /// 账号实时加载状态（刷新期间保留旧快照，避免界面闪烁与高度跳变）

@@ -1,18 +1,32 @@
 import SwiftUI
 
-/// 单个 AI 平台用量与额度卡片（支持白天 / 夜间双皮肤自动跟随系统，双列 5小时/每周进度条 + 模型用量明细）
+/// 单个 AI 平台用量与额度卡片
+/// 默认保持极简紧凑（次要满额配额与历史图表默认折叠，按需平滑展开），支持悬停微光与右键调序菜单
 struct AccountCardView: View {
     let account: ProviderAccount
     let state: FetchState
     let todayTokens: Int
     let modelUsages: [ModelTokenUsage]
+    let historyPoints: [BalanceHistoryPoint]
+    let dailyBars: [DailyTokenBar]
+    let isDark: Bool
     let isPinned: Bool
+    let isChartExpanded: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
     let onRefresh: () -> Void
     let onPin: () -> Void
+    let onToggleChart: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+    @State private var showExtraBuckets = false
+    @State private var showAllModels = false
 
-    private var isDark: Bool { colorScheme == .dark }
+    private var accentColor: Color {
+        Color(hex: account.provider.accentHex)
+    }
 
     private var primaryText: Color {
         isDark ? .white : Color(hex: "#0F172A")
@@ -27,11 +41,21 @@ struct AccountCardView: View {
     }
 
     private var cardBackground: Color {
-        isDark ? Color.white.opacity(0.055) : Color.white.opacity(0.85)
+        if isDark {
+            return Color.white.opacity(isHovering ? 0.075 : 0.055)
+        } else {
+            return Color.white.opacity(isHovering ? 0.94 : 0.85)
+        }
     }
 
     private var cardBorder: Color {
-        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
+        if isChartExpanded {
+            return accentColor.opacity(isDark ? 0.42 : 0.35)
+        }
+        if isHovering {
+            return isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.13)
+        }
+        return isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
     }
 
     private var trackBackground: Color {
@@ -53,21 +77,26 @@ struct AccountCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // 1. 顶部平台标题 + 套餐 + 用量/余额 + 快捷操作
+        VStack(alignment: .leading, spacing: 11) {
+            // 1. 顶部平台图标徽章 + 标题 + 套餐 + 用量/余额 + 快捷操作
             HStack(alignment: .center, spacing: 8) {
-                Image(systemName: account.provider.symbolName)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(primaryText.opacity(0.92))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(accentColor.opacity(isDark ? 0.20 : 0.13))
+                        .frame(width: 26, height: 26)
+                    Image(systemName: account.provider.symbolName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                }
 
                 Text(account.displayTitle)
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(primaryText)
                     .lineLimit(1)
 
                 if let plan = planBadgeText {
                     Text(plan)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(tertiaryText)
                         .lineLimit(1)
                 }
@@ -76,7 +105,15 @@ struct AccountCardView: View {
 
                 rightPrimaryMetric
 
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
+                    Button(action: onToggleChart) {
+                        Image(systemName: "chart.xyaxis.line")
+                            .font(.system(size: 10.5, weight: isChartExpanded ? .bold : .regular))
+                            .foregroundStyle(isChartExpanded ? accentColor : tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isChartExpanded ? "收起近期变化趋势" : "展开近期变化趋势")
+
                     Button(action: onPin) {
                         Image(systemName: isPinned ? "pin.fill" : "pin")
                             .font(.system(size: 10.5))
@@ -96,7 +133,7 @@ struct AccountCardView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(state.isLoading)
-                    .help("刷新此平台")
+                    .help("单独刷新此平台")
                 }
             }
 
@@ -113,7 +150,7 @@ struct AccountCardView: View {
                 }
             }
 
-            // 3. 配额进度条区（双列并排 5 小时 | 每周，带周期时间刻度竖线与重置提示）
+            // 3. 配额进度条区（主力双列并排，次要满额配额默认紧凑折叠）
             if let snap = state.snapshot {
                 if let buckets = snap.quotaBuckets, !buckets.isEmpty {
                     let primaryPair = extractPrimaryPair(from: buckets)
@@ -125,13 +162,52 @@ struct AccountCardView: View {
 
                         let extraBuckets = buckets.filter { $0.id != pair.fiveH.id && $0.id != pair.weekly.id }
                         if !extraBuckets.isEmpty {
-                            HStack(alignment: .top, spacing: 14) {
-                                ForEach(extraBuckets.prefix(2)) { bucket in
-                                    let winSec: TimeInterval = bucket.id.lowercased().contains("5h") ? 5 * 3600 : 7 * 86400
-                                    quotaColumnView(title: bucket.name, bucket: bucket, windowSeconds: winSec)
+                            let allExtraFull = extraBuckets.allSatisfy { $0.remainingPercent >= 100 }
+                            if allExtraFull && !showExtraBuckets {
+                                Button {
+                                    withAnimation(.spring(duration: 0.22)) {
+                                        showExtraBuckets = true
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                        Text("另有 \(extraBuckets.count) 项次要配额满额 (100%)")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                        Spacer()
+                                    }
+                                    .foregroundStyle(tertiaryText)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                            } else {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if allExtraFull {
+                                        Button {
+                                            withAnimation(.spring(duration: 0.22)) {
+                                                showExtraBuckets = false
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "chevron.down")
+                                                    .font(.system(size: 8.5, weight: .semibold))
+                                                Text("收起满额次要配额")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                Spacer()
+                                            }
+                                            .foregroundStyle(tertiaryText)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    HStack(alignment: .top, spacing: 14) {
+                                        ForEach(extraBuckets.prefix(2)) { bucket in
+                                            let winSec: TimeInterval = bucket.id.lowercased().contains("5h") ? 5 * 3600 : 7 * 86400
+                                            quotaColumnView(title: bucket.name, bucket: bucket, windowSeconds: winSec)
+                                        }
+                                    }
+                                }
+                                .padding(.top, 2)
                             }
-                            .padding(.top, 2)
                         }
                     } else {
                         ForEach(buckets) { bucket in
@@ -154,13 +230,14 @@ struct AccountCardView: View {
                 }
             }
 
-            // 4. 各个模型用量分段条与明细列表
+            // 4. 各个模型用量分段条与明细列表（超过 3 个模型时支持紧凑折叠）
             if !modelUsages.isEmpty {
+                let visibleModels = showAllModels ? modelUsages : Array(modelUsages.prefix(3))
                 VStack(alignment: .leading, spacing: 8) {
                     modelBreakdownBar(usages: modelUsages)
 
                     VStack(spacing: 5) {
-                        ForEach(Array(modelUsages.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(Array(visibleModels.enumerated()), id: \.element.id) { idx, item in
                             HStack(spacing: 8) {
                                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                                     .fill(palette[idx % palette.count])
@@ -176,9 +253,34 @@ struct AccountCardView: View {
                                     .foregroundStyle(secondaryText)
                             }
                         }
+
+                        if modelUsages.count > 3 {
+                            Button {
+                                withAnimation(.spring(duration: 0.22)) {
+                                    showAllModels.toggle()
+                                }
+                            } label: {
+                                Text(showAllModels ? "收起其余模型" : "展开全部 \(modelUsages.count) 个模型")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(tertiaryText)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 2)
+                        }
                     }
                 }
                 .padding(.top, 2)
+            }
+
+            // 5. 按需展开的内嵌近期变化趋势图
+            if isChartExpanded {
+                TrendChartView(
+                    account: account,
+                    points: historyPoints,
+                    dailyBars: dailyBars,
+                    isDark: isDark
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .padding(.vertical, 12)
@@ -186,12 +288,53 @@ struct AccountCardView: View {
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(cardBackground)
-                .shadow(color: isDark ? .clear : Color.black.opacity(0.05), radius: 6, x: 0, y: 2)
+                .shadow(color: isDark ? .clear : Color.black.opacity(isHovering ? 0.08 : 0.045), radius: 6, x: 0, y: 2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(cardBorder, lineWidth: 0.8)
+                .strokeBorder(cardBorder, lineWidth: isChartExpanded ? 1.1 : 0.8)
         )
+        .animation(.easeOut(duration: 0.15), value: isHovering)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .contextMenu {
+            Button {
+                onRefresh()
+            } label: {
+                Label("刷新此平台", systemImage: "arrow.clockwise")
+            }
+
+            Button {
+                onPin()
+            } label: {
+                Label(isPinned ? "取消固定到状态栏" : "固定到状态栏", systemImage: isPinned ? "pin.slash" : "pin")
+            }
+
+            Button {
+                onToggleChart()
+            } label: {
+                Label(isChartExpanded ? "收起近期变化趋势" : "查看近期变化趋势", systemImage: "chart.xyaxis.line")
+            }
+
+            if canMoveUp || canMoveDown {
+                Divider()
+                if canMoveUp {
+                    Button {
+                        onMoveUp()
+                    } label: {
+                        Label("上移卡片", systemImage: "arrow.up")
+                    }
+                }
+                if canMoveDown {
+                    Button {
+                        onMoveDown()
+                    } label: {
+                        Label("下移卡片", systemImage: "arrow.down")
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - 子组件
@@ -205,17 +348,30 @@ struct AccountCardView: View {
 
     @ViewBuilder
     private var rightPrimaryMetric: some View {
-        if let amount = state.snapshot?.balanceAmount, let currency = state.snapshot?.currency {
-            Text(String(format: "%@%.2f", currency.symbol, amount))
+        if let snap = state.snapshot, let amount = snap.balanceAmount {
+            Text(String(format: "%@%.2f", snap.currency.symbol, amount))
                 .font(.system(size: 14.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(primaryText.opacity(0.92))
+                .foregroundStyle(isLowBalance(snap) ? Color(hex: isDark ? "#F87171" : "#DC2626") : primaryText.opacity(0.92))
+                .contentTransition(.numericText())
         } else if todayTokens > 0 {
             Text(Self.formatWanTokens(todayTokens))
                 .font(.system(size: 13.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(secondaryText)
+                .contentTransition(.numericText())
         }
+    }
+
+    private func isLowBalance(_ snap: BalanceSnapshot) -> Bool {
+        guard let threshold = account.lowBalanceThreshold, threshold > 0 else { return false }
+        if let balance = snap.balanceAmount {
+            return balance <= threshold
+        }
+        if let ratio = snap.remainingRatio {
+            return ratio * 100 <= threshold
+        }
+        return false
     }
 
     private func quotaColumnView(title: String, bucket: QuotaBucket, windowSeconds: TimeInterval) -> some View {
@@ -231,6 +387,7 @@ struct AccountCardView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(primaryText.opacity(0.92))
+                    .contentTransition(.numericText())
             }
 
             GeometryReader { geo in
@@ -240,6 +397,7 @@ struct AccountCardView: View {
                     Capsule()
                         .fill(barColor(remainingFraction: bucket.remainingFraction))
                         .frame(width: max(4, geo.size.width * bucket.remainingFraction))
+                        .animation(.spring(duration: 0.35), value: bucket.remainingFraction)
 
                     if let elapsed = elapsedRatio {
                         Rectangle()
@@ -277,6 +435,7 @@ struct AccountCardView: View {
                     Capsule()
                         .fill(barColor(remainingFraction: fraction))
                         .frame(width: max(4, geo.size.width * fraction))
+                        .animation(.spring(duration: 0.35), value: fraction)
                 }
             }
             .frame(height: 6)

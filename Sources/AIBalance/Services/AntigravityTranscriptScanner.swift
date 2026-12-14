@@ -8,6 +8,7 @@ enum AntigravityTranscriptScanner {
         var sessions: [String: DailyUsageStats.SessionUsageRecord]
         var modelTotals: [ModelTokenUsage]
         var trendPoints: [DailyTokenPoint]
+        var last7DaysBars: [DailyTokenBar]
         var totalTokens: Int
         var activeSessionCount: Int
         var todaySessionCount: Int
@@ -28,15 +29,20 @@ enum AntigravityTranscriptScanner {
             .appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)
 
         let now = Date()
-        let startOfDay = Calendar.current.startOfDay(for: now)
+        let cal = Calendar.current
+        let startOfDay = cal.startOfDay(for: now)
+        let sevenDaysStart = cal.date(byAdding: .day, value: -6, to: startOfDay) ?? startOfDay
         let activeCutoff = now.addingTimeInterval(-90) // 最近 90 秒内仍有写入视为活跃会话
+
+        let dayFormatter = DateFormatter()
+        dayFormatter.dateFormat = "yyyy-MM-dd"
 
         guard let convDirs = try? fm.contentsOfDirectory(
             at: brainDir,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
-            return ScanResult(sessions: [:], modelTotals: [], trendPoints: [], totalTokens: 0, activeSessionCount: 0, todaySessionCount: 0)
+            return ScanResult(sessions: [:], modelTotals: [], trendPoints: [], last7DaysBars: [], totalTokens: 0, activeSessionCount: 0, todaySessionCount: 0)
         }
 
         let isoFrac = ISO8601DateFormatter()
@@ -46,6 +52,7 @@ enum AntigravityTranscriptScanner {
         var sessions: [String: DailyUsageStats.SessionUsageRecord] = [:]
         var modelMap: [String: Int] = [:]
         var tokenEvents: [(Date, Int)] = []
+        var dailyTokenMap: [String: Int] = [:]
         var activeCount = 0
 
         for dir in convDirs {
@@ -53,10 +60,10 @@ enum AntigravityTranscriptScanner {
             let logURL = dir.appendingPathComponent(".system_generated/logs/transcript.jsonl")
             guard fm.fileExists(atPath: logURL.path) else { continue }
 
-            // 快速过滤：今天没修改过的历史会话直接跳过
+            // 快速过滤：近 7 天内未修改过的历史会话直接跳过
             guard let attrs = try? fm.attributesOfItem(atPath: logURL.path),
                   let modDate = attrs[.modificationDate] as? Date,
-                  modDate >= startOfDay else {
+                  modDate >= sevenDaysStart else {
                 continue
             }
 
@@ -84,13 +91,9 @@ enum AntigravityTranscriptScanner {
                 }
                 if let stepDate {
                     lastStepTime = stepDate
-                    if stepDate >= startOfDay {
-                        convHasTodayActivity = true
-                    } else {
-                        return // 跳过昨天及更早的对话轮次
+                    if stepDate < sevenDaysStart {
+                        return
                     }
-                } else {
-                    convHasTodayActivity = true
                 }
 
                 let inTok = (obj["input_tokens"] as? Int) ?? 0
@@ -98,14 +101,22 @@ enum AntigravityTranscriptScanner {
                 let outTok = (obj["output_tokens"] as? Int) ?? 0
                 let stepTokens = inTok + cacheTok + outTok
 
-                if let rawModel = obj["model"] as? String, !rawModel.isEmpty {
-                    convLastModel = formatModelName(rawModel)
+                let effectiveDate = stepDate ?? modDate
+                if stepTokens > 0 && effectiveDate >= sevenDaysStart {
+                    let key = dayFormatter.string(from: effectiveDate)
+                    dailyTokenMap[key, default: 0] += stepTokens
                 }
 
-                if stepTokens > 0 {
-                    convTodayTokens += stepTokens
-                    modelMap[convLastModel, default: 0] += stepTokens
-                    tokenEvents.append((stepDate ?? modDate, stepTokens))
+                if effectiveDate >= startOfDay {
+                    convHasTodayActivity = true
+                    if let rawModel = obj["model"] as? String, !rawModel.isEmpty {
+                        convLastModel = formatModelName(rawModel)
+                    }
+                    if stepTokens > 0 {
+                        convTodayTokens += stepTokens
+                        modelMap[convLastModel, default: 0] += stepTokens
+                        tokenEvents.append((effectiveDate, stepTokens))
+                    }
                 }
             }
 
@@ -128,6 +139,17 @@ enum AntigravityTranscriptScanner {
             )
         }
 
+        // 构造连续 7 天的每日 Token 消耗柱状数据
+        var last7DaysBars: [DailyTokenBar] = []
+        for offset in 0..<7 {
+            if let dayDate = cal.date(byAdding: .day, value: offset, to: sevenDaysStart) {
+                let key = dayFormatter.string(from: dayDate)
+                last7DaysBars.append(
+                    DailyTokenBar(dayKey: key, date: dayDate, tokens: dailyTokenMap[key] ?? 0)
+                )
+            }
+        }
+
         // 按真实时间戳累计生成今日分时增长趋势点
         tokenEvents.sort { $0.0 < $1.0 }
         var cumulative = 0
@@ -135,7 +157,6 @@ enum AntigravityTranscriptScanner {
         for (ts, delta) in tokenEvents {
             cumulative += delta
             if let last = trendPoints.last, ts.timeIntervalSince(last.timestamp) < 120 {
-                // 2 分钟内的连续步骤合并到同一个点，避免曲线锯齿过密
                 trendPoints[trendPoints.count - 1] = DailyTokenPoint(timestamp: ts, totalTokens: cumulative)
             } else {
                 trendPoints.append(DailyTokenPoint(timestamp: ts, totalTokens: cumulative))
@@ -150,6 +171,7 @@ enum AntigravityTranscriptScanner {
             sessions: sessions,
             modelTotals: modelTotals,
             trendPoints: trendPoints,
+            last7DaysBars: last7DaysBars,
             totalTokens: cumulative,
             activeSessionCount: activeCount,
             todaySessionCount: sessions.count
@@ -161,13 +183,27 @@ enum AntigravityTranscriptScanner {
         let parts = lower.split(separator: "-").map(String.init)
         guard !parts.isEmpty else { return raw }
 
+        // 将连续数字段合并为点分版本号（例如 ["claude", "opus", "5", "5"] -> ["Claude", "Opus", "5.5"]）
+        func joinReadable(_ tokens: [String]) -> String {
+            var out: [String] = []
+            for tok in tokens {
+                let isDigits = !tok.isEmpty && tok.allSatisfy(\.isNumber)
+                if isDigits, let prev = out.last, prev.allSatisfy({ $0.isNumber || $0 == "." }) {
+                    out[out.count - 1] = "\(prev).\(tok)"
+                } else {
+                    out.append(tok.prefix(1).uppercased() + tok.dropFirst())
+                }
+            }
+            return out.joined(separator: " ")
+        }
+
         // 例如 gemini-4-neon-medium -> Gemini 4 Neon (Medium)
         let effortSet: Set<String> = ["low", "medium", "high", "xhigh", "max"]
         if let last = parts.last, effortSet.contains(last), parts.count >= 2 {
-            let base = parts.dropLast().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+            let base = joinReadable(Array(parts.dropLast()))
             let effort = last.prefix(1).uppercased() + last.dropFirst()
             return "\(base) (\(effort))"
         }
-        return parts.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        return joinReadable(parts)
     }
 }

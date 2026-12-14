@@ -11,6 +11,7 @@ final class BalanceManager {
     var history: [BalanceHistoryPoint] = []
     var dailyUsage: DailyUsageStats = DailyUsageStats(dayKey: DailyUsageStats.todayKey())
     var antigravityModelUsages: [ModelTokenUsage] = []
+    var antigravityDailyBars: [DailyTokenBar] = []
     var liveActiveSessionCount: Int = 0
     var liveTodaySessionCount: Int = 0
     var lastRefreshDate: Date?
@@ -48,6 +49,7 @@ final class BalanceManager {
         updated.trendPoints = scan.trendPoints
         dailyUsage = updated
         antigravityModelUsages = scan.modelTotals
+        antigravityDailyBars = scan.last7DaysBars
         liveActiveSessionCount = scan.activeSessionCount
         liveTodaySessionCount = scan.todaySessionCount
         HistoryStore.shared.saveDailyUsage(updated)
@@ -95,11 +97,48 @@ final class BalanceManager {
         KeychainService.shared.load(for: accountId) ?? ""
     }
 
+    /// 拖拽调整平台账号顺序
+    func moveAccounts(fromOffsets source: IndexSet, toOffset destination: Int) {
+        let count = accounts.count
+        guard count > 1 else { return }
+        var items = accounts
+        let moving = source.sorted().map { items[$0] }
+        for idx in source.sorted(by: >) {
+            items.remove(at: idx)
+        }
+        let adjustedDest = destination - source.filter { $0 < destination }.count
+        let insertIndex = max(0, min(items.count, adjustedDest))
+        items.insert(contentsOf: moving, at: insertIndex)
+        accounts = items
+        HistoryStore.shared.saveAccounts(accounts)
+    }
+
+    /// 快捷上移 / 下移单个平台卡片顺序（offset = -1 上移，+1 下移）
+    func moveAccount(_ account: ProviderAccount, offset: Int) {
+        guard let idx = accounts.firstIndex(where: { $0.id == account.id }) else { return }
+        let newIdx = idx + offset
+        guard newIdx >= 0 && newIdx < accounts.count else { return }
+        accounts.swapAt(idx, newIdx)
+        HistoryStore.shared.saveAccounts(accounts)
+    }
+
     // MARK: - 设置持久化与开机自启
 
     func saveSettings() {
         HistoryStore.shared.saveSettings(settings)
         restartAutoRefreshTimer()
+    }
+
+    /// 循环切换皮肤外观：跟随系统 -> 始终白天 -> 始终夜间
+    func cycleAppearanceMode() {
+        settings.appearanceMode = settings.appearanceMode.next
+        HistoryStore.shared.saveSettings(settings)
+    }
+
+    /// 一键切换 API 汇总折算币种（CNY <-> USD）
+    func cycleSummaryCurrency() {
+        settings.summaryCurrency = (settings.summaryCurrency == .cny) ? .usd : .cny
+        HistoryStore.shared.saveSettings(settings)
     }
 
     func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -382,6 +421,11 @@ final class BalanceManager {
         }
     }
 
+    /// 获取某个账号的近 7 日每日 Token 柱状数据（目前用于 Antigravity）
+    func dailyTokenBars(for account: ProviderAccount) -> [DailyTokenBar] {
+        account.provider == .antigravity ? antigravityDailyBars : []
+    }
+
     /// 获取某个账号的历史趋势数据
     func historyPoints(for accountId: UUID) -> [BalanceHistoryPoint] {
         history
@@ -460,11 +504,15 @@ final class BalanceManager {
 
         // 构造近 7 天消耗趋势点
         var demoHistory: [BalanceHistoryPoint] = []
+        let agyValues: [Double] = [96, 92, 88, 94, 85, 81, 78]
         let dsValues: [Double] = [120.0, 114.2, 108.5, 101.8, 96.3, 91.0, 86.42]
+        let sfValues: [Double] = [60.0, 56.5, 53.0, 49.8, 47.2, 45.0, 42.80]
         let orValues: [Double] = [25.0, 24.1, 22.8, 21.5, 20.4, 19.3, 18.65]
         for dayOffset in 0..<7 {
             let ts = Calendar.current.date(byAdding: .day, value: -(6 - dayOffset), to: now) ?? now
+            demoHistory.append(BalanceHistoryPoint(accountId: agyId, timestamp: ts, value: agyValues[dayOffset], currency: nil))
             demoHistory.append(BalanceHistoryPoint(accountId: dsId, timestamp: ts, value: dsValues[dayOffset], currency: .cny))
+            demoHistory.append(BalanceHistoryPoint(accountId: sfId, timestamp: ts, value: sfValues[dayOffset], currency: .cny))
             demoHistory.append(BalanceHistoryPoint(accountId: orId, timestamp: ts, value: orValues[dayOffset], currency: .usd))
         }
         history = demoHistory
@@ -481,6 +529,13 @@ final class BalanceManager {
             DailyTokenPoint(timestamp: now.addingTimeInterval(Double(idx - 5) * 3600), totalTokens: val)
         }
         dailyUsage = demoDaily
+        let barTotals = [6_800_000, 11_200_000, 9_400_000, 14_500_000, 8_900_000, 12_600_000, 15_700_000]
+        let barDf = DateFormatter()
+        barDf.dateFormat = "yyyy-MM-dd"
+        antigravityDailyBars = barTotals.enumerated().map { idx, tok in
+            let d = Calendar.current.date(byAdding: .day, value: idx - 6, to: Calendar.current.startOfDay(for: now)) ?? now
+            return DailyTokenBar(dayKey: barDf.string(from: d), date: d, tokens: tok)
+        }
         lastRefreshDate = now
     }
 

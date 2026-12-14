@@ -1,9 +1,17 @@
 import SwiftUI
 import AppKit
 
-/// 独立设置窗口：账号管理（Keychain 存储）与通用/状态栏偏好设置
+/// 独立设置窗口：账号管理（支持拖拽排序 + 测试连接）与通用/状态栏/外观偏好设置
 struct SettingsView: View {
     @Bindable var manager: BalanceManager
+
+    private var preferredScheme: ColorScheme? {
+        switch manager.settings.appearanceMode {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 
     var body: some View {
         TabView {
@@ -14,14 +22,15 @@ struct SettingsView: View {
 
             GeneralSettingsTab(manager: manager)
                 .tabItem {
-                    Label("通用与状态栏", systemImage: "menubar.rectangle")
+                    Label("通用与外观", systemImage: "slider.horizontal.3")
                 }
         }
-        .frame(width: 640, height: 470)
+        .frame(width: 660, height: 500)
+        .preferredColorScheme(preferredScheme)
     }
 }
 
-// MARK: - Tab 1: 平台账号配置
+// MARK: - Tab 1: 平台账号配置（支持拖拽排序）
 
 private struct AccountsSettingsTab: View {
     @Bindable var manager: BalanceManager
@@ -31,10 +40,10 @@ private struct AccountsSettingsTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("已配置的 AI 平台")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("已配置的 AI 平台（上下拖拽可调整卡片顺序）")
                         .font(.headline)
-                    Text("所有 API Key 与 Session Token 均通过 macOS 钥匙串（Keychain）加密保存，不会明文写入硬盘。")
+                    Text("所有 API Key 与访问令牌均通过 CryptoKit AES-256-GCM 绑定本机硬件加密存储（0600 权限），零明文落盘。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -52,28 +61,54 @@ private struct AccountsSettingsTab: View {
                 ContentUnavailableView(
                     "暂无真实平台账号",
                     systemImage: "key.horizontal",
-                    description: Text("点击右上角「添加平台」配置 DeepSeek、硅基流动、OpenRouter、Cursor、Claude Pro 或 ChatGPT Plus。")
+                    description: Text("点击右上角「添加平台」配置 Antigravity、DeepSeek、硅基流动、Moonshot Kimi、OpenRouter、OneAPI/NewAPI、Cursor、Claude Pro 或 ChatGPT Plus。")
                 )
             } else {
                 List {
                     ForEach(manager.accounts) { account in
-                        HStack(spacing: 12) {
-                            Image(systemName: account.provider.symbolName)
-                                .foregroundStyle(Color(hex: account.provider.accentHex))
-                                .frame(width: 24)
+                        HStack(spacing: 10) {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .help("按住上下拖拽排序")
+
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color(hex: account.provider.accentHex).opacity(0.15))
+                                    .frame(width: 28, height: 28)
+                                Image(systemName: account.provider.symbolName)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Color(hex: account.provider.accentHex))
+                            }
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(account.displayTitle)
-                                    .font(.system(size: 13, weight: .semibold))
+                                HStack(spacing: 6) {
+                                    Text(account.displayTitle)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    if let snap = manager.states[account.id]?.snapshot {
+                                        Text(snap.compactText())
+                                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                                            .monospacedDigit()
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                                    }
+                                }
+
                                 HStack(spacing: 6) {
                                     Text(account.provider.displayName)
                                     Text("·")
                                     Text(account.provider.category.rawValue)
+                                    if let base = account.customBaseURL, !base.isEmpty {
+                                        Text("·")
+                                        Text(base)
+                                            .lineLimit(1)
+                                    }
                                     if let threshold = account.lowBalanceThreshold {
                                         Text("·")
                                         Text(
                                             account.provider.category == .apiBalance
-                                                ? String(format: "预警 <%@%.0f", account.provider.defaultCurrency.symbol, threshold)
+                                                ? String(format: "预警 <%@%.0f", account.effectiveCurrency.symbol, threshold)
                                                 : String(format: "预警 <%.0f%%", threshold)
                                         )
                                     }
@@ -111,6 +146,9 @@ private struct AccountsSettingsTab: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    .onMove { from, to in
+                        manager.moveAccounts(fromOffsets: from, toOffset: to)
+                    }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -137,7 +175,7 @@ private struct AccountsSettingsTab: View {
     }
 }
 
-// MARK: - 账号新增/编辑弹窗
+// MARK: - 账号新增/编辑弹窗（含测试连接验证）
 
 private struct AccountEditorSheet: View {
     let existingAccount: ProviderAccount?
@@ -147,11 +185,17 @@ private struct AccountEditorSheet: View {
     @State private var provider: ProviderType
     @State private var alias: String
     @State private var secret: String
-    @State private var showSecret: Bool = false
+    @State private var showSecret: Bool
     @State private var thresholdText: String
     @State private var useLocalCursorAuth: Bool
     @State private var extraUserId: String
+    @State private var customBaseURL: String
+    @State private var preferredCurrency: CurrencyCode
     @State private var bridgeCopiedHint: String?
+
+    @State private var isTesting = false
+    @State private var testResultMessage: String?
+    @State private var testSucceeded = false
 
     init(
         existingAccount: ProviderAccount?,
@@ -162,13 +206,16 @@ private struct AccountEditorSheet: View {
         self.existingAccount = existingAccount
         self.onSave = onSave
         self.onCancel = onCancel
-        _provider = State(initialValue: existingAccount?.provider ?? .deepseek)
+        let initProvider = existingAccount?.provider ?? .deepseek
+        _provider = State(initialValue: initProvider)
         _alias = State(initialValue: existingAccount?.alias ?? "")
         _secret = State(initialValue: existingSecret)
-        _showSecret = State(initialValue: (existingAccount?.provider ?? .deepseek) == .antigravity)
+        _showSecret = State(initialValue: initProvider == .antigravity)
         _thresholdText = State(initialValue: existingAccount?.lowBalanceThreshold.map { String(format: "%.0f", $0) } ?? "")
         _useLocalCursorAuth = State(initialValue: existingAccount?.useLocalCursorAuth ?? true)
         _extraUserId = State(initialValue: existingAccount?.extraUserId ?? "")
+        _customBaseURL = State(initialValue: existingAccount?.customBaseURL ?? "")
+        _preferredCurrency = State(initialValue: existingAccount?.preferredCurrency ?? initProvider.defaultCurrency)
     }
 
     var body: some View {
@@ -191,23 +238,45 @@ private struct AccountEditorSheet: View {
                 }
                 .disabled(existingAccount != nil)
                 .onChange(of: provider) { _, newValue in
-                    if newValue == .antigravity {
-                        showSecret = true
-                    }
+                    showSecret = (newValue == .antigravity)
+                    preferredCurrency = newValue.defaultCurrency
+                    testResultMessage = nil
                 }
 
                 TextField("备注名称（可选）", text: $alias, prompt: Text(provider.displayName))
 
+                if provider.supportsCustomBaseURL {
+                    TextField(
+                        provider == .newapi ? "中转站 Base URL（必填）" : "自定义 Base URL（可选）",
+                        text: $customBaseURL,
+                        prompt: Text(provider.baseURLPlaceholder)
+                    )
+                }
+
+                if provider == .newapi {
+                    Picker("计价显示币种", selection: $preferredCurrency) {
+                        Text("美元 ($ USD)").tag(CurrencyCode.usd)
+                        Text("人民币 (¥ CNY)").tag(CurrencyCode.cny)
+                    }
+                    TextField("User ID（可选，使用系统令牌查 /api/user/self 时填写）", text: $extraUserId, prompt: Text("例如 1234"))
+                }
+
                 if provider == .antigravity {
+                    let agyInstalled = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/agy")
+                        || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/agy")
                     let statusExists = FileManager.default.fileExists(atPath: ProviderFetcher.defaultAntigravityStatusPath)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(statusExists ? Color.green : Color.orange)
+                                .fill((agyInstalled || statusExists) ? Color.green : Color.orange)
                                 .frame(width: 7, height: 7)
-                            Text(statusExists ? "已检测到 Antigravity 快照文件" : "尚未检测到快照文件（需配置 agy CLI，或在下方直接填如 85%）")
-                                .font(.caption)
-                                .foregroundStyle(statusExists ? .green : .orange)
+                            Text(
+                                agyInstalled
+                                    ? "已检测到本机 agy CLI（留空即可实时拉取最新配额）"
+                                    : (statusExists ? "已检测到 Antigravity 快照文件" : "未检测到 agy CLI，请先安装登录或在下方填如 85%")
+                            )
+                            .font(.caption)
+                            .foregroundStyle((agyInstalled || statusExists) ? .green : .orange)
                         }
 
                         Button {
@@ -266,42 +335,118 @@ private struct AccountEditorSheet: View {
 
                 TextField(
                     provider.category == .apiBalance
-                        ? "低余额预警阈值（\(provider.defaultCurrency.symbol)，留空不提醒）"
+                        ? "低余额预警阈值（\(preferredCurrency.symbol)，留空不提醒）"
                         : "低额度预警阈值（剩余百分比 %，如 20）",
                     text: $thresholdText,
-                    prompt: Text(provider.category == .apiBalance ? "例如 20" : "例如 20")
+                    prompt: Text("例如 20")
                 )
             }
             .formStyle(.grouped)
 
+            if let msg = testResultMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(testSucceeded ? .green : .orange)
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(testSucceeded ? .green : .orange)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 4)
+            }
+
             HStack {
+                Button {
+                    runConnectionTest()
+                } label: {
+                    HStack(spacing: 5) {
+                        if isTesting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "bolt.horizontal.circle")
+                        }
+                        Text(isTesting ? "正在测试..." : "测试连接")
+                    }
+                }
+                .disabled(isTesting)
+
                 Spacer()
+
                 Button("取消", action: onCancel)
                     .keyboardShortcut(.cancelAction)
+
                 Button("保存并刷新") {
-                    var account = existingAccount ?? ProviderAccount(provider: provider, alias: alias)
-                    account.alias = alias
-                    account.lowBalanceThreshold = Double(thresholdText.trimmingCharacters(in: .whitespaces))
-                    account.useLocalCursorAuth = useLocalCursorAuth
-                    account.extraUserId = extraUserId.trimmingCharacters(in: .whitespacesAndNewlines)
-                    onSave(account, secret)
+                    onSave(buildDraftAccount(), secret)
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 510)
+    }
+
+    private func buildDraftAccount() -> ProviderAccount {
+        var account = existingAccount ?? ProviderAccount(provider: provider, alias: alias)
+        account.alias = alias
+        account.lowBalanceThreshold = Double(thresholdText.trimmingCharacters(in: .whitespaces))
+        account.useLocalCursorAuth = useLocalCursorAuth
+        account.extraUserId = extraUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBase = customBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        account.customBaseURL = trimmedBase.isEmpty ? nil : trimmedBase
+        account.preferredCurrency = provider == .newapi ? preferredCurrency : nil
+        return account
+    }
+
+    private func runConnectionTest() {
+        isTesting = true
+        testResultMessage = nil
+        let draft = buildDraftAccount()
+        let draftSecret = secret
+
+        Task {
+            do {
+                let snap = try await ProviderFetcher.shared.fetch(account: draft, secret: draftSecret)
+                await MainActor.run {
+                    isTesting = false
+                    testSucceeded = true
+                    let detail = snap.subtitle.map { "（\($0)）" } ?? ""
+                    testResultMessage = "连接成功：\(snap.compactText())\(detail)"
+                }
+            } catch {
+                await MainActor.run {
+                    isTesting = false
+                    testSucceeded = false
+                    testResultMessage = error.localizedDescription
+                }
+            }
+        }
     }
 }
 
-// MARK: - Tab 2: 通用与状态栏设置
+// MARK: - Tab 2: 通用、外观与状态栏设置
 
 private struct GeneralSettingsTab: View {
     @Bindable var manager: BalanceManager
 
     var body: some View {
         Form {
+            Section("界面外观皮肤") {
+                Picker("面板主题风格", selection: Binding(
+                    get: { manager.settings.appearanceMode },
+                    set: {
+                        manager.settings.appearanceMode = $0
+                        manager.saveSettings()
+                    }
+                )) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Label(mode.rawValue, systemImage: mode.symbolName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
             Section("顶部状态栏显示") {
                 Picker("显示模式", selection: Binding(
                     get: { manager.settings.displayMode },
