@@ -409,7 +409,7 @@ struct AccountCardView: View {
             }
             .frame(height: 6)
 
-            Text(bucket.resetDate.map { detailedResetText($0) } ?? "满额 · 尚未消耗")
+            Text(bucketResetSubtitle(bucket: bucket, fetchedAt: state.snapshot?.fetchedAt))
                 .font(.system(size: 11))
                 .foregroundStyle(tertiaryText)
                 .lineLimit(1)
@@ -490,9 +490,33 @@ struct AccountCardView: View {
         return max(0.02, min(0.98, 1.0 - remaining / windowSeconds))
     }
 
+    private func bucketResetSubtitle(bucket: QuotaBucket, fetchedAt: Date?) -> String {
+        guard let resetDate = bucket.resetDate else {
+            return "满额 · 尚未消耗"
+        }
+        let diff = Int(resetDate.timeIntervalSinceNow)
+        if diff <= 0 {
+            if let fetchedAt {
+                return "上次查询 \(formatCachedTime(fetchedAt))"
+            }
+            return "等待网络恢复"
+        }
+        return detailedResetText(resetDate)
+    }
+
+    private func formatCachedTime(_ date: Date) -> String {
+        let df = DateFormatter()
+        if Calendar.current.isDateInToday(date) {
+            df.dateFormat = "HH:mm"
+        } else {
+            df.dateFormat = "MM/dd HH:mm"
+        }
+        return df.string(from: date)
+    }
+
     private func detailedResetText(_ date: Date) -> String {
         let diff = Int(date.timeIntervalSinceNow)
-        if diff <= 0 { return "即将重置" }
+        if diff <= 0 { return "等待同步" }
         let days = diff / 86400
         let hours = (diff % 86400) / 3600
         let mins = (diff % 3600) / 60

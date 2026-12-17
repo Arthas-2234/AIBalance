@@ -28,6 +28,15 @@ final class BalanceManager {
         self.dailyUsage = HistoryStore.shared.loadDailyUsage()
         self.settings.launchAtLogin = LaunchAtLoginService.shared.isEnabled
 
+        // 启动时先恢复上次成功查询的快照，断网或刷新前也能直接展示上次结果
+        let cachedSnapshots = HistoryStore.shared.loadLastSnapshots()
+        for (id, snap) in cachedSnapshots {
+            self.states[id] = .success(snap)
+        }
+        if let latestCached = cachedSnapshots.values.map(\.fetchedAt).max() {
+            self.lastRefreshDate = latestCached
+        }
+
         NotificationService.shared.requestAuthorizationIfNeeded()
         restartAutoRefreshTimer()
 
@@ -91,6 +100,7 @@ final class BalanceManager {
         }
         HistoryStore.shared.saveAccounts(accounts)
         HistoryStore.shared.saveHistory(history)
+        persistLastSnapshots()
     }
 
     func loadSecret(for accountId: UUID) -> String {
@@ -193,6 +203,7 @@ final class BalanceManager {
         do {
             let snapshot = try await ProviderFetcher.shared.fetch(account: account, secret: secret)
             states[account.id] = .success(snapshot)
+            persistLastSnapshots()
             recordHistory(snapshot: snapshot)
             recordDailyTokenUsage(account: account, snapshot: snapshot)
             NotificationService.shared.evaluateAndNotify(
@@ -203,6 +214,16 @@ final class BalanceManager {
         } catch {
             states[account.id] = .failure(error.localizedDescription, previous: previous)
         }
+    }
+
+    private func persistLastSnapshots() {
+        var map: [UUID: BalanceSnapshot] = [:]
+        for (id, st) in states {
+            if let snap = st.snapshot, !snap.isDemo {
+                map[id] = snap
+            }
+        }
+        HistoryStore.shared.saveLastSnapshots(map)
     }
 
     private func recordHistory(snapshot: BalanceSnapshot) {

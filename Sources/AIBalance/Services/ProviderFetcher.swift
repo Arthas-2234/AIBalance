@@ -480,8 +480,9 @@ final class ProviderFetcher: Sendable {
 
         // 2. 优先调用官方 `agy usage --json` 实时拉取最新配额（非手动 JSON/自定义路径时）
         if !trimmed.hasPrefix("{") && (trimmed.isEmpty || !FileManager.default.fileExists(atPath: (trimmed as NSString).expandingTildeInPath)) {
-            if let liveSnap = try? await fetchAntigravityViaCLI(account: account) {
-                return liveSnap
+            if findAgyBinaryPath() != nil {
+                // 本机已安装 agy CLI：直接实时拉取，若断网失败则抛错让上层保留上次成功快照，绝不回退读过期的本地旧文件
+                return try await fetchAntigravityViaCLI(account: account)
             }
         }
 

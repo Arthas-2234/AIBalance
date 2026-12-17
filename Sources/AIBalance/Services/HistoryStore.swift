@@ -9,6 +9,7 @@ final class HistoryStore: Sendable {
     private let settingsURL: URL
     private let historyURL: URL
     private let dailyUsageURL: URL
+    private let lastSnapshotsURL: URL
 
     private init() {
         let fm = FileManager.default
@@ -21,6 +22,7 @@ final class HistoryStore: Sendable {
         self.settingsURL = appSupportDir.appendingPathComponent("settings.json")
         self.historyURL = appSupportDir.appendingPathComponent("history.json")
         self.dailyUsageURL = appSupportDir.appendingPathComponent("daily_usage.json")
+        self.lastSnapshotsURL = appSupportDir.appendingPathComponent("last_snapshots.json")
     }
 
     private func makeEncoder() -> JSONEncoder {
@@ -99,5 +101,30 @@ final class HistoryStore: Sendable {
     func saveDailyUsage(_ stats: DailyUsageStats) {
         guard let data = try? makeEncoder().encode(stats) else { return }
         try? data.write(to: dailyUsageURL, options: .atomic)
+    }
+
+    // MARK: - Last Successful Snapshots（断网或重启时保留上次查询结果）
+
+    func loadLastSnapshots() -> [UUID: BalanceSnapshot] {
+        guard let data = try? Data(contentsOf: lastSnapshotsURL),
+              let decoded = try? makeDecoder().decode([String: BalanceSnapshot].self, from: data) else {
+            return [:]
+        }
+        var result: [UUID: BalanceSnapshot] = [:]
+        for (k, v) in decoded {
+            if let id = UUID(uuidString: k) {
+                result[id] = v
+            }
+        }
+        return result
+    }
+
+    func saveLastSnapshots(_ snapshots: [UUID: BalanceSnapshot]) {
+        var stringKeyed: [String: BalanceSnapshot] = [:]
+        for (id, snap) in snapshots where !snap.isDemo {
+            stringKeyed[id.uuidString] = snap
+        }
+        guard let data = try? makeEncoder().encode(stringKeyed) else { return }
+        try? data.write(to: lastSnapshotsURL, options: .atomic)
     }
 }
